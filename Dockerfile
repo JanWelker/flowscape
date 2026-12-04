@@ -16,9 +16,11 @@ ARG VERSION=dev
 ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
-    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/flowscape ./cmd/flowscape
+    go build -trimpath -tags netgo,osusergo \
+      -ldflags="-s -w -extldflags=-static -X main.version=${VERSION}" \
+      -o /out/flowscape ./cmd/flowscape
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+FROM scratch
 COPY --from=build /out/flowscape /flowscape
 USER 65532:65532
 EXPOSE 8080

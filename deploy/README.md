@@ -6,7 +6,7 @@ This is what any deployment needs from the application.
 
 | Item | Value |
 | --- | --- |
-| Image | `ghcr.io/janwelker/flowscape:<version>`, multi-arch, distroless, runs as uid 65532 |
+| Image | `ghcr.io/janwelker/flowscape:<version>`, multi-arch, `scratch` with one static binary, runs as uid 65532 |
 | Port | `8080/TCP`: UI, `/ws`, `/api/status`, `/api/snapshot`, `/healthz`, `/readyz`, `/metrics` |
 | Env | `HUBBLE_RELAY_ADDR`, `ALLOWED_ORIGINS=<public hostname>`, optionally `WINDOW`, `RETENTION` |
 | Probes | liveness `GET /healthz`; readiness `GET /readyz` (does not depend on Relay) |
