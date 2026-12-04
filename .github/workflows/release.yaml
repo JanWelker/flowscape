@@ -1,16 +1,81 @@
 ---
+# A push to main that changes more than docs or CI releases the next patch
+# version; a manual run on main with `bump` releases the next minor or major.
+# The tag comes from `gh release create` after the image is pushed, because a
+# tag pushed with GITHUB_TOKEN would not start another workflow.
 name: Release
 permissions:
   contents: read
 
 "on":
   push:
-    tags:
-      - "v*"
+    branches:
+      - "main"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Release the next minor or major version from main
+        type: choice
+        options:
+          - minor
+          - major
+        default: minor
+
+concurrency:
+  # Cancelling between the image push and the tag would publish a version
+  # that the next run builds again.
+  group: release
+  cancel-in-progress: false
 
 jobs:
+  version:
+    name: Next version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - name: Refuse a manual run off main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow on main."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Next version
+        id: next
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          latest=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          if [ -z "$latest" ]; then
+            echo "version=0.1.0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$BUMP" ] && git describe --exact-match --tags --match 'v*' HEAD >/dev/null 2>&1; then
+            echo "HEAD is already tagged; nothing to release."
+            exit 0
+          fi
+          if [ -z "$BUMP" ] && git diff --quiet "$latest" HEAD -- . ':!*.md' ':!.github' ':!renovate.json' ':!docs'; then
+            echo "Only docs or CI changed since $latest; nothing to release."
+            exit 0
+          fi
+          IFS=. read -r major minor patch <<< "${latest#v}"
+          case "$BUMP" in
+            major) next="$((major + 1)).0.0" ;;
+            minor) next="$major.$((minor + 1)).0" ;;
+            *) next="$major.$minor.$((patch + 1))" ;;
+          esac
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+
   image:
     name: Publish image
+    needs: version
+    if: needs.version.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -20,6 +85,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -40,8 +107,8 @@ jobs:
         with:
           images: ghcr.io/janwelker/flowscape
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=${{ needs.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.version.outputs.version }}
 
       - name: Build and push
         id: push
@@ -52,7 +119,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: VERSION=v${{ needs.version.outputs.version }}
           provenance: mode=max
           sbom: true
           cache-from: type=gha
@@ -67,12 +134,15 @@ jobs:
 
   binaries:
     name: Publish release
+    needs: [version, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -92,13 +162,16 @@ jobs:
           npm --prefix web run build
 
       - name: Build the archives
-        run: hack/release-assets.sh "${GITHUB_REF_NAME}"
+        env:
+          TAG: v${{ needs.version.outputs.version }}
+        run: hack/release-assets.sh "$TAG"
 
-      # One release per semver tag; the notes come from the merged pull
-      # requests and commits since the previous tag.
-      - name: Create the release
+      # Creates the tag on the released commit; the notes come from the merged
+      # pull requests and commits since the previous tag.
+      - name: Tag and create the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" --verify-tag --generate-notes \
-            --title "${GITHUB_REF_NAME}" dist/*.tar.gz dist/sha256sums.txt
+          gh release create "$TAG" --target "$GITHUB_SHA" --generate-notes \
+            --title "$TAG" dist/*.tar.gz dist/sha256sums.txt

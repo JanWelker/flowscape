@@ -131,7 +131,8 @@ pinned to the cluster's Cilium minor; Renovate leaves that one alone.
 
 ## Releases
 
-Tags are semver, `vX.Y.Z` on `main`. Each tag publishes the image as
+Every merge to `main` that changes more than docs or CI releases the next
+patch version as a semver tag `vX.Y.Z`. Each release publishes the image as
 `ghcr.io/janwelker/flowscape:X.Y.Z` and `X.Y` with a provenance attestation,
 and a [GitHub release](https://github.com/JanWelker/flowscape/releases) with
 generated notes and static binaries for Linux and macOS:
