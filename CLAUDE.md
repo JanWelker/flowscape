@@ -107,9 +107,12 @@ npx --package "renovate@$v" renovate-config-validator --strict --no-global renov
 
 ## Releasing
 
-Tag `vX.Y.Z` on `main`. `release.yaml` builds the multi-arch image, pushes
-`ghcr.io/janwelker/flowscape:X.Y.Z` and `X.Y`, attests provenance, and
-creates the GitHub release with `hack/release-assets.sh` archives;
-verify with `gh attestation verify oci://ghcr.io/janwelker/flowscape:X.Y.Z
+Every merge to `main` that changes more than docs or CI releases the next
+patch version; for a minor or major, run `release.yaml` on `main` with `bump`
+(`gh workflow run release.yaml -f bump=minor`). Never push a `v*` tag by
+hand. The workflow builds the multi-arch image, pushes
+`ghcr.io/janwelker/flowscape:X.Y.Z` and `X.Y`, attests provenance, then
+creates the tag and the GitHub release with `hack/release-assets.sh`
+archives; verify with `gh attestation verify oci://ghcr.io/janwelker/flowscape:X.Y.Z
 --owner JanWelker`. Renovate in `homelab-apps` pins the new digest into
 `flowscape/deployment.yaml` with no release-age wait.
