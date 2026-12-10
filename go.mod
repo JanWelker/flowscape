@@ -4,7 +4,7 @@ go 1.27.1
 
 require (
 	github.com/cilium/cilium v1.20.5
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/prometheus/client_golang v1.25.0
 	golang.org/x/sync v0.25.0
 	google.golang.org/grpc v1.85.0
