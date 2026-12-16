@@ -20,7 +20,7 @@ changing the code.
 | `internal/hub` | Ingest sink, spark sampling, 10 Hz fan-out, per-client queues and resync |
 | `internal/httpserver` | Routes, embedded SPA with cache headers and fallback |
 | `internal/metrics` | Prometheus collectors, prefix `flowscape_` |
-| `web/src` | One module per concern: `graph-state` (rings, rates, change sets), `layout` (ring, sunflower, reserved anchors), `scene` (renderer, bloom, floor, stars), `platforms`, `nodes` (InstancedMesh), `edges` (fat-line batches), `particles`, `picking`, `panel`, `filters`, `theme`, `ws-client` |
+| `web/src` | One module per concern: `graph-state` (rings, rates, change sets), `layout` (Districts and Strata), `scene` (orthographic camera), `architecture` (shared geometry and textures), `platforms`, `nodes` (InstancedMesh), `edges` (fat-line batches), `particles`, `picking`, `lens` (Flow Lens), `panel`, `filters`, `theme`, `ws-client` |
 | `cmd/flowscape-demo-wasm` | The demo source and the graph as WebAssembly for the GitHub Pages demo; ticks go to a JS callback instead of a WebSocket |
 | `web/src/demo-transport.ts` | Loads that module in the browser; `main.ts` picks it over the WebSocket when `VITE_STATIC_DEMO=1` |
 | `web/e2e` | Playwright against `--demo` (WebGL, picking, the panel, the collapsible controls, the README screenshot) and against the pages build |
@@ -45,10 +45,10 @@ changing the code.
 - **The server keeps no per-client state.** Rates, the time window, pause
   and filters are computed in the browser from the ticks. A new UI feature
   that needs server support probably wants a new field on `Tick` instead.
-- **Layout is deterministic.** Platforms (namespaces or machines) on a
-  ring sorted by name, workloads on a sunflower spiral, reserved identities
-  at fixed angles, machines fanned at the back. A new flow never moves an
-  existing node. Do not add force simulation.
+- **Layout is deterministic.** Namespace districts and machine decks are
+  sorted by name, never by rate. Targets are roof ports, not building
+  centres: picking, arcs and particles share them. Flow Lens uses the
+  map's filtered rates. Do not add force simulation.
 - **Machines are learned, not listed.** Egress flows place the source on
   the observing node, ingress flows the destination; `host` is the
   observer and `remote-node` addresses are named once seen as `host`. An
@@ -60,8 +60,7 @@ changing the code.
 - **Readiness ignores Relay.** `/readyz` is 200 once the source goroutine
   runs. Behind the Authentik outpost a failing probe turns a data outage
   into a 502; the status pill and `flowscape_relay_connected` report it.
-- **Headless rendering is slow.** SwiftShader manages about one frame per
-  second at 1280×720 with bloom, so `document.body.dataset.ready` flips
+- **Headless rendering is slow.** On SwiftShader `document.body.dataset.ready` flips
   after 10 frames, not 60, and the e2e waits up to two minutes.
 - **Cilium's module is pinned to the cluster's minor.** Renovate leaves
   `github.com/cilium/cilium` minors and majors alone; bump it by hand with

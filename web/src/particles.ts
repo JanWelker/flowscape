@@ -1,11 +1,4 @@
-import {
-  AdditiveBlending,
-  BufferGeometry,
-  Color,
-  Float32BufferAttribute,
-  Points,
-  ShaderMaterial,
-} from "three";
+import { BufferAttribute, BufferGeometry, Color, Points, ShaderMaterial } from "three";
 import type { Edges } from "./edges";
 import { theme } from "./theme";
 
@@ -18,7 +11,7 @@ const vertex = /* glsl */ `
   void main() {
     vColor = color;
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    gl_PointSize = size * (320.0 / -mv.z);
+    gl_PointSize = size;
     gl_Position = projectionMatrix * mv;
   }
 `;
@@ -27,13 +20,15 @@ const fragment = /* glsl */ `
   void main() {
     vec2 d = gl_PointCoord - 0.5;
     float r = length(d) * 2.0;
-    float a = smoothstep(1.0, 0.15, r);
-    gl_FragColor = vec4(vColor * a * 1.6, a);
+    float a = 1.0 - smoothstep(0.8, 1.0, r);
+    gl_FragColor = vec4(mix(vColor, vec3(1.0), smoothstep(0.48,0.74,r)), a);
+    #include <colorspace_fragment>
   }
 `;
 
 const colors = [theme.forwarded, theme.dropped, theme.audit, theme.error].map((c) => c.clone());
 const tmp = new Color();
+const white = new Color(1, 1, 1);
 
 /** Sparks travelling along the edge arcs. */
 export class Particles {
@@ -51,18 +46,19 @@ export class Particles {
 
   constructor(private readonly edges: Edges) {
     this.geom = new BufferGeometry();
-    this.geom.setAttribute("position", new Float32BufferAttribute(this.pos, 3));
-    this.geom.setAttribute("color", new Float32BufferAttribute(this.col, 3));
-    this.geom.setAttribute("size", new Float32BufferAttribute(this.size, 1));
+    // BufferAttribute shares these typed arrays; Float32BufferAttribute copies them.
+    this.geom.setAttribute("position", new BufferAttribute(this.pos, 3));
+    this.geom.setAttribute("color", new BufferAttribute(this.col, 3));
+    this.geom.setAttribute("size", new BufferAttribute(this.size, 1));
     this.geom.setDrawRange(0, 0);
     const mat = new ShaderMaterial({
       vertexShader: vertex,
       fragmentShader: fragment,
       transparent: true,
       depthWrite: false,
-      blending: AdditiveBlending,
     });
     this.points = new Points(this.geom, mat);
+    this.points.renderOrder = 3;
     this.points.frustumCulled = false;
   }
 
@@ -78,7 +74,8 @@ export class Particles {
     this.verdict[i] = verdict;
     const base = verdict === 2 ? 0.55 : 0.8;
     this.speed[i] = base * (0.85 + Math.random() * 0.3);
-    this.baseSize[i] = (verdict === 0 ? 0.55 : 0.8) * (big ? 1.6 : 1) * (0.8 + Math.random() * 0.4);
+    this.baseSize[i] =
+      (big ? 10 : 7) * Math.min(devicePixelRatio, 2) * (innerWidth < 620 ? 0.6 : 1);
     this.size[i] = this.baseSize[i]!;
     tmp.copy(colors[verdict] ?? colors[0]!);
     this.col[i * 3] = tmp.r;
@@ -87,7 +84,6 @@ export class Particles {
   }
 
   update(dt: number): void {
-    const cps = this.edges.controlPoints;
     let i = 0;
     while (i < this.alive) {
       const slot = this.cp[i]!;
@@ -102,7 +98,7 @@ export class Particles {
         // Dropped: stops short and bursts.
         if (t > 0.72) {
           const k = (t - 0.72) / 0.14;
-          this.size[i] = this.baseSize[i]! * (1 + k * 3);
+          this.size[i] = this.baseSize[i]! * (1 + k * 0.6);
           fade = 1 - k;
           if (k >= 1) {
             this.kill(i);
@@ -119,24 +115,17 @@ export class Particles {
         this.size[i] = this.baseSize[i]!;
       }
       this.t[i] = t;
-      const o = slot * 9;
-      const u = 1 - t;
-      const w0 = u * u;
-      const w1 = 2 * u * t;
-      const w2 = t * t;
-      this.pos[i * 3] = w0 * cps[o]! + w1 * cps[o + 3]! + w2 * cps[o + 6]!;
-      this.pos[i * 3 + 1] = w0 * cps[o + 1]! + w1 * cps[o + 4]! + w2 * cps[o + 7]!;
-      this.pos[i * 3 + 2] = w0 * cps[o + 2]! + w1 * cps[o + 5]! + w2 * cps[o + 8]!;
-      tmp.copy(colors[v] ?? colors[0]!).multiplyScalar(fade);
+      this.edges.sample(slot, t, this.pos, i * 3);
+      tmp.copy(colors[v] ?? colors[0]!).lerp(white, 1 - fade);
       this.col[i * 3] = tmp.r;
       this.col[i * 3 + 1] = tmp.g;
       this.col[i * 3 + 2] = tmp.b;
       i++;
     }
     this.geom.setDrawRange(0, this.alive);
-    (this.geom.getAttribute("position") as Float32BufferAttribute).needsUpdate = true;
-    (this.geom.getAttribute("color") as Float32BufferAttribute).needsUpdate = true;
-    (this.geom.getAttribute("size") as Float32BufferAttribute).needsUpdate = true;
+    this.geom.getAttribute("position").needsUpdate = true;
+    this.geom.getAttribute("color").needsUpdate = true;
+    this.geom.getAttribute("size").needsUpdate = true;
   }
 
   private kill(i: number): void {

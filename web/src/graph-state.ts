@@ -145,6 +145,27 @@ export class GraphState {
     return out;
   }
 
+  /** Aggregate only the visible conversations and verdicts, oldest bucket first. */
+  activity(
+    ids: Iterable<string>,
+    verdicts: boolean[],
+    windowSec: number,
+    nowSec: number,
+  ): number[] {
+    const values = new Array<number>(Math.min(windowSec, this.retention)).fill(0);
+    for (const id of ids) {
+      const e = this.edges.get(id);
+      if (!e) continue;
+      for (let j = 0; j < values.length; j++) {
+        const sec = nowSec - values.length + j + 1;
+        const slot = ((sec % this.retention) + this.retention) % this.retention;
+        if (e.epochs[slot] !== sec) continue;
+        for (let k = 0; k < 4; k++) if (verdicts[k]) values[j]! += e.ring[slot * 4 + k]!;
+      }
+    }
+    return values;
+  }
+
   consume(): Changes {
     const c: Changes = {
       addedNodes: [...this.addedNodes],

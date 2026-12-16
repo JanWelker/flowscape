@@ -36,7 +36,7 @@ test("the static demo runs the Go source in the browser", async ({ page }) => {
     nodes: window.flowscape.state.nodes.size,
     edges: window.flowscape.state.edges.size,
     sparks: window.flowscape.particles.count,
-    pill: document.querySelector("#pill .text")?.textContent ?? "",
+    source: document.querySelector("#source")?.textContent,
     banner: document.querySelector("#filters .banner")?.textContent ?? "",
     wasm: typeof window.flowscapeDemoStart,
   }));
@@ -44,7 +44,7 @@ test("the static demo runs the Go source in the browser", async ({ page }) => {
   expect(stats.nodes).toBeGreaterThan(20);
   expect(stats.edges).toBeGreaterThan(30);
   expect(stats.sparks).toBeGreaterThan(0);
-  expect(stats.pill).toContain("demo");
+  expect(stats.source).toBe("demo");
   expect(stats.banner).toContain("in your browser");
   expect(errors).toEqual([]);
 
@@ -85,4 +85,61 @@ test("the static demo runs the Go source in the browser", async ({ page }) => {
   expect(coverage.audit).toBeGreaterThan(0);
   expect(coverage.drops).toBeGreaterThan(0);
   expect(coverage.protocols).toEqual(["ICMP", "TCP", "UDP"]);
+
+  // All three views must work from the WASM graph, without an API server.
+  await page.locator("#camera").click();
+  await page.getByRole("button", { name: "Elevated" }).click();
+  await expect(page.locator("#camera")).toContainText("Elevated");
+  const initial = await page.evaluate(() => window.flowscape.host.camera.zoom);
+  await page.locator("#in").click();
+  expect(await page.evaluate(() => window.flowscape.host.camera.zoom)).toBeGreaterThan(initial);
+  await page.locator("#out").click();
+  await page.locator("#fit").click();
+  await page.locator("#rotate").click();
+  await expect(page.locator("#rotate")).toHaveAttribute("aria-pressed", "true");
+  await page.locator("#rotate").click();
+  await page.locator("#settings").click();
+  await page.locator("#labels").uncheck();
+  await expect(page.locator(".ns-label").first()).toBeHidden();
+  await page.locator("#labels").check();
+  await page.locator("#motion").uncheck();
+  await expect
+    .poll(() => page.evaluate(() => window.flowscape.particles.points.visible))
+    .toBe(false);
+  await page.locator("#motion").check();
+  await page.keyboard.press("Escape");
+  await page.locator('[data-mode="machine"]').click();
+  await page.locator("#cross").check();
+  const decks = await page.evaluate(() =>
+    [...window.flowscape.layout.platforms.values()].map((p) => p.center.y),
+  );
+  expect(new Set(decks).size).toBeGreaterThanOrEqual(3);
+  await page.locator("#cross").uncheck();
+  await page.locator("#pause").click();
+  await expect(page.locator("#pill")).toContainText("Paused");
+  await page.getByRole("button", { name: "Time window" }).click();
+  await page.locator("#window").fill("30");
+  await expect(page.locator("#window-label")).toHaveText("30 s");
+  await page.keyboard.press("Escape");
+  await page.locator("#search").fill("nextcloud");
+  await page.locator("#results button").first().click();
+  await expect(page.locator("#lens h2")).toHaveText("nextcloud");
+  await expect(page.locator(".streams [data-edge]").first()).toBeVisible();
+  await page.locator(".scale select").selectOption({ index: 1 });
+  await page.getByRole("button", { name: "2 hops" }).click();
+  await expect(page.locator(".neighbours button").first()).toBeVisible();
+  await page.getByRole("button", { name: "1 hop", exact: true }).click();
+  await page.locator("#inspect").click();
+  await expect(page.locator("#panel .edge-row").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.locator("#legend .verdict-0").click();
+  await expect(page.locator(".outgoing .peer").filter({ hasText: "nextcloud-db" })).toHaveCount(0);
+  await page.locator("#legend .verdict-0").click();
+  await page.locator(".outgoing .peer").filter({ hasText: "nextcloud-db" }).click();
+  await expect(page.locator("#lens h2")).toHaveText("nextcloud-db");
+  await page.locator("#back").click();
+  await expect(page.locator('[data-mode="machine"]')).toHaveAttribute("aria-pressed", "true");
+  await page.locator("#pause").click();
+  await expect(page.locator("#pill")).toContainText("Live");
+  expect(errors).toEqual([]);
 });

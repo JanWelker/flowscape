@@ -83,7 +83,7 @@ jobs:
         with:
           name: screenshot
           path: |
-            docs/screenshot.png
+            docs/districts.png
             web/test-results/
           if-no-files-found: ignore
 

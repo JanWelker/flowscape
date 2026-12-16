@@ -27,7 +27,7 @@ describe("Layout", () => {
     expect(l.platforms.get("b")!.nodes).toEqual(["b/Deployment/y", "b/Deployment/z"]);
   });
 
-  it("keeps workloads inside their platform and reserved outside the ring", () => {
+  it("keeps complete footprints inside their district and endpoints outside", () => {
     const l = new Layout();
     const nodes = new Map<string, NodeState>();
     for (let i = 0; i < 12; i++) nodes.set(...mk(`ns/Deployment/w${i}`));
@@ -36,10 +36,12 @@ describe("Layout", () => {
     const p = l.platforms.get("ns")!;
     for (const id of p.nodes) {
       const t = l.targets.get(id)!;
-      expect(Math.hypot(t.x - p.center.x, t.z - p.center.z)).toBeLessThan(p.radius);
+      expect(Math.abs(t.x - p.center.x) + t.size / 2).toBeLessThan(p.width / 2);
+      expect(Math.abs(t.z - p.center.z) + t.size / 2).toBeLessThan(p.depth / 2);
+      expect(t.y - t.height).toBeCloseTo(p.center.y);
     }
     const api = l.targets.get("reserved/kube-apiserver/kube-apiserver")!;
-    expect(Math.hypot(api.x, api.z)).toBeGreaterThan(l.ringRadius);
+    expect(Math.abs(api.x)).toBeGreaterThan(p.width / 2);
   });
 
   it("regroups by machine and parks the unplaced last", () => {
@@ -60,10 +62,14 @@ describe("Layout", () => {
     expect([...l.platforms.keys()]).toEqual(["w1", "w2", "unplaced"]);
     expect(l.platforms.get("w1")!.nodes).toEqual(["a/Deployment/x", "b/Deployment/z"]);
     expect(l.platforms.get("w1")!.kind).toBe("machine");
-    for (const id of ["reserved/node/w1", "reserved/node/w2"]) {
-      const t = l.targets.get(id)!;
-      expect(Math.hypot(t.x, t.z)).toBeGreaterThan(l.ringRadius);
-      expect(t.z).toBeLessThan(0); // at the back, with the API server
+    const decks = [...l.platforms.values()];
+    expect(decks[0]!.center.y).toBeGreaterThan(decks[1]!.center.y);
+    expect(decks[1]!.center.y).toBeGreaterThan(decks[2]!.center.y);
+    for (const deck of decks) {
+      for (const id of deck.nodes) {
+        const t = l.targets.get(id)!;
+        expect(t.y - t.height).toBeCloseTo(deck.center.y);
+      }
     }
   });
 });

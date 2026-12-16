@@ -15,8 +15,9 @@ test("renders the demo cluster and takes the README screenshot", async ({ page }
   await page.waitForFunction(() => document.body.dataset.ready === "true", null, {
     timeout: 120_000,
   });
-  // Let the sparks and the layout settle.
-  await page.waitForTimeout(4000);
+  await page.waitForFunction(
+    () => window.flowscape.state.edges.size > 40 && window.flowscape.particles.count > 0,
+  );
 
   const stats = await page.evaluate(() => {
     const f = window.flowscape;
@@ -57,23 +58,31 @@ test("renders the demo cluster and takes the README screenshot", async ({ page }
     const r = document.querySelector("canvas")!.getBoundingClientRect();
     const sx = ((cx / cw + 1) / 2) * r.width + r.left;
     const sy = ((1 - cy / cw) / 2) * r.height + r.top;
-    return { id, pick: f.picking.pick(sx, sy) };
+    return { id, pick: f.picking.pick(sx, sy), sx, sy };
   });
   expect(picked.pick).toEqual({ kind: "node", id: picked.id });
 
-  await page.evaluate(({ id }) => window.flowscape.select({ kind: "node", id }), picked);
-  await expect(page.locator("#panel h2")).toHaveText("nextcloud");
-  await expect(page.locator("#panel .edge-row").first()).toBeVisible();
+  await page.mouse.click(picked.sx, picked.sy);
+  await expect(page.locator("#lens h2")).toHaveText("nextcloud");
+  await expect(page.locator(".outgoing .peer").filter({ hasText: "nextcloud-db" })).toBeVisible();
+  await page.locator(".incoming .rate").first().click();
+  await expect(page.locator("#panel h2")).toContainText("nextcloud");
   await page.keyboard.press("Escape");
   await expect(page.locator("#panel")).toBeHidden();
+  await expect(page.locator("#lens")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#lens")).toBeHidden();
 
   // Machines: chips, and the grouping switch regroups the platforms.
   const before = await page.evaluate(() => window.flowscape.layout.platforms.size);
+  await page.locator("#collapse").click();
   await expect(page.locator("#machines .chip").first()).toBeVisible();
   const chips = await page.locator("#machines .chip").count();
   expect(chips).toBeGreaterThanOrEqual(3);
+  await page.keyboard.press("h");
+  await expect(page.locator("#filters")).toHaveClass(/collapsed/);
+  await expect(page.locator("#filters #ns")).toBeHidden();
   await page.locator('#groupby button[data-mode="machine"]').click();
-  await page.waitForTimeout(500);
   const after = await page.evaluate(() => ({
     platforms: window.flowscape.layout.platforms.size,
     kinds: [...window.flowscape.layout.platforms.values()].map((p) => p.kind),
@@ -83,15 +92,15 @@ test("renders the demo cluster and takes the README screenshot", async ({ page }
   expect(after.kinds.every((k) => k === "machine")).toBe(true);
   expect(after.anchors).toBeGreaterThanOrEqual(3);
   await page.locator('#groupby button[data-mode="namespace"]').click();
-  await page.waitForTimeout(300);
-
-  await page.keyboard.press("h");
-  await expect(page.locator("#filters")).toHaveClass(/collapsed/);
-  await expect(page.locator("#filters #ns")).toBeHidden();
   await page.locator("#collapse").click();
   await expect(page.locator("#filters")).not.toHaveClass(/collapsed/);
   await expect(page.locator("#filters #ns")).toBeVisible();
 
-  await page.screenshot({ path: "../docs/screenshot.png" });
+  await page.locator("#collapse").click();
+  await page.mouse.move(0, 0);
+  await page.waitForFunction(() =>
+    [...window.flowscape.state.edges.values()].some((e) => e.totals[1] > 0),
+  );
+  await page.screenshot({ path: "../docs/districts.png" });
   expect(errors).toEqual([]);
 });

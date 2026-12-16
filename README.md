@@ -2,12 +2,23 @@
 
 A live 3D map of the network traffic inside a Kubernetes cluster, fed by
 [Cilium Hubble](https://docs.cilium.io/en/stable/observability/hubble/).
-Namespaces are platforms on a ring, workloads are the lights on them, and
-every conversation is an arc with sparks travelling along it: cyan when the
-packets were forwarded, red when a policy dropped them, amber when a policy in
-audit mode would have.
+In **Districts**, each namespace is a city block. Buildings are workloads;
+packets travel between their roofs. Blue means forwarded, dashed red means
+dropped, amber means audit and purple means error.
 
-![Flowscape showing a demo cluster](docs/screenshot.png)
+![Districts showing a demo cluster](docs/districts.png)
+
+Switch to **Node** for **Strata**, a stack of machine decks. Choose
+**Cross-node only** to isolate conversations between workloads known to
+run on different machines.
+
+Click a building or search for a workload to open **Flow Lens**. Inbound
+traffic arrives from the left, outbound leaves to the right. Ribbon width
+shows the square root of the flow rate by default so even small flows are
+visible. Choose a linear scale for direct comparisons. Select a peer to
+follow it, or click a ribbon or rate for ports, verdicts and L7 details.
+**2 hops** lists the peers one step further in the same direction; these
+are adjacent conversations, not a trace of an individual request.
 
 **[Live demo](https://janwelker.github.io/flowscape/)**: the demo source and
 the graph compiled to WebAssembly, running in your browser on a synthetic
@@ -31,20 +42,17 @@ counters per conversation, and pushes deltas to every browser ten times a
 second. The browser owns the layout, the rates, the time window and the
 particles, so the server holds no per-client state beyond the socket.
 
-Reserved Cilium identities (`world`, `kube-apiserver`, `ingress`) are anchors
-on an outer ring; `world` is split by the DNS name the Hubble DNS proxy
-resolved, so `github.com` and `smtp.mailbox.org` are separate lights.
+Reserved Cilium identities (`world`, `kube-apiserver`, `ingress`) sit at
+the edges of the map. `world` is split by the DNS name the Hubble DNS proxy
+resolved, so `github.com` and `smtp.mailbox.org` are separate endpoints.
 
 The cluster's machines come from the stream too. The agent that reports a
 flow runs on the source's node for egress and on the destination's for
 ingress, so every workload learns which node its pods run on, and the
 `host` and `remote-node` identities resolve to the machines themselves:
 `host` is the observing node, and a `remote-node` address is named as soon
-as a flow on that machine has shown it as `host`. The machines sit at the
-back of the outer ring next to the API server, each workload's halo carries
-its machine's tint, and **Group by → node** swaps the namespace platforms for
-one platform per machine, which turns the arcs between platforms into the
-traffic that actually crosses the network.
+as a flow on that machine has shown it as `host`. Workloads with no known
+machine share an `unplaced` deck until a flow identifies their host.
 
 ## Run it
 
@@ -102,16 +110,19 @@ would turn a data outage into a 502.
 
 | Control | Effect |
 | --- | --- |
-| Drag, scroll | Orbit and zoom; the scene auto-rotates until the first drag |
-| Click a light or an arc | Details: counters, rates over the window, ports, HTTP paths and DNS names seen at L7, drop reasons |
-| Group by | Platforms are namespaces or nodes; switching animates the regrouping and refits the view |
+| Drag, scroll | Orbit and zoom; use the rotation button to start or stop automatic rotation |
+| `/` | Search by workload, namespace, machine or DNS name |
+| Click a building or endpoint | Open Flow Lens; click its central block for labels and JSON |
+| Click an arc, ribbon or rate | Inspect a conversation, including counters, HTTP paths, DNS names and drop reasons |
+| `Esc` | Close the active menu, inspector or lens |
+| Namespace / Node | Switch between Districts and Strata, refitting the camera |
 | Namespace chips | Hide a namespace; alt-click shows only that one |
 | Node chips | Hover to highlight the workloads on that machine, click to hide them; a red dot marks a node Relay cannot reach |
 | Verdict and protocol chips | Hide arcs and sparks of that kind |
 | Window slider | 10 s to the retention; rates and the sparkline follow |
 | `space` | Pause; ticks are buffered for a minute, longer than that reconnects for a fresh snapshot |
-| `f` | Fit the ring into the view |
-| `h`, or the ‹ button | Collapse the controls to the status pill; remembered per browser |
+| `f` | Fit the map into the view |
+| `h`, or Filters | Open or close the filter drawer |
 | `?debug` in the URL | Frame rate and object counts |
 
 ## Development
@@ -122,7 +133,7 @@ make test       # go vet, go test -race, vitest
 make lint       # golangci-lint, eslint
 make web        # build the frontend into web/dist; the Go binary embeds it
 make pages      # the GitHub Pages demo: Go demo source as WebAssembly plus the frontend
-make e2e        # Playwright: the server build and the pages build, writes docs/screenshot.png
+make e2e        # Playwright: the server build and the pages build, writes docs/districts.png
 make image      # container build with Apple's container CLI
 ```
 
