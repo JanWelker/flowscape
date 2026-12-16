@@ -70,6 +70,7 @@ describe("GraphState", () => {
     const e = g.edges.get("a/Pod/p|b/Pod/q|TCP|80")!;
     expect(e.totals).toEqual([6, 3, 0, 0]);
     expect(g.series(e, 3, 51)).toEqual([0, 6, 3]);
+    expect(g.activity([e.id], [false, true, false, false], 3, 51)).toEqual([0, 2, 1]);
     expect(g.rate(e, 2, 51)).toEqual([3, 1.5, 0, 0]);
     expect(g.nodes.get("a/Pod/p")!.edges.size).toBe(1);
     g.applyTick({

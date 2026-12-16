@@ -1,6 +1,7 @@
 import type { EdgeState, GraphState, NodeState } from "./graph-state";
 import type { Pick } from "./picking";
 import { verdictCssColor } from "./theme";
+import { chart, esc, fmtRate } from "./ui";
 
 /** Right-hand detail panel for the selection. */
 export class Panel {
@@ -37,7 +38,10 @@ export class Panel {
       if (!e) return this.show(null);
       const r = this.state.rate(e, windowSec, nowSec);
       this.root.querySelector("#rates")!.innerHTML = rateRow(r, windowSec);
-      this.drawSparkline(this.state.series(e, windowSec, nowSec));
+      if (this.spark) chart(this.spark, this.state.series(e, windowSec, nowSec));
+      const fields = this.root.querySelectorAll(".kv [data-total]");
+      fields.forEach((el, i) => (el.textContent = String(e.totals[i])));
+      this.root.querySelector(".last")!.textContent = ago(e.last);
     } else {
       const n = this.state.nodes.get(p.id);
       if (!n) return this.show(null);
@@ -57,7 +61,7 @@ export class Panel {
             .join("")
         : "";
       this.root.innerHTML = `
-        <header><span class="kind">${esc(n.kind)}</span><button class="close" title="esc">×</button></header>
+        <header><span class="kind">${esc(n.kind)}</span><button class="close" aria-label="Close details" title="Esc">×</button></header>
         <h2>${esc(n.name)}</h2>
         <div class="sub">${esc(n.ns)}${n.fqdn ? ` · ${esc(n.fqdn)}` : ""}${n.machine ? ` · on ${esc(n.machine)}` : ""}</div>
         <div class="tags">${labels}</div>
@@ -89,19 +93,21 @@ export class Panel {
           ].join("")
         : "";
       this.root.innerHTML = `
-        <header><span class="kind">${esc(e.proto)} :${e.port}</span><button class="close" title="esc">×</button></header>
+        <header><span class="kind">${esc(e.proto)} :${e.port}</span><button class="close" aria-label="Close details" title="Esc">×</button></header>
         <h2><a href="#" data-node="${esc(e.src)}">${esc(short(src, e.src))}</a><span class="arrow">→</span><a href="#" data-node="${esc(e.dst)}">${esc(short(dst, e.dst))}</a></h2>
         <div class="sub">${esc(src?.ns ?? "?")} → ${esc(dst?.ns ?? "?")}</div>
+        ${src?.machine && dst?.machine ? `<div class="sub">${esc(src.machine)} → ${esc(dst.machine)} · ${src.machine === dst.machine ? "Same node" : "Cross-node"}</div>` : ""}
         <div id="rates"></div>
-        <canvas id="spark" width="280" height="48"></canvas>
+        <canvas id="spark" width="600" height="96"></canvas>
+        <h3>Conversation totals</h3>
         <div class="kv">
-          <span>forwarded</span><span>${e.totals[0]}</span>
-          <span>dropped</span><span>${e.totals[1]}</span>
-          <span>audit</span><span>${e.totals[2]}</span>
-          <span>error</span><span>${e.totals[3]}</span>
+          <span>Forwarded</span><span data-total>${e.totals[0]}</span>
+          <span>Dropped</span><span data-total>${e.totals[1]}</span>
+          <span>Audit</span><span data-total>${e.totals[2]}</span>
+          <span>Error</span><span data-total>${e.totals[3]}</span>
           ${e.latencyMs ? `<span>latency</span><span>${e.latencyMs.toFixed(1)} ms</span>` : ""}
           ${e.l7?.status ? `<span>last status</span><span>${e.l7.status}</span>` : ""}
-          <span>last seen</span><span>${ago(e.last)}</span>
+          <span>Last seen</span><span class="last">${ago(e.last)}</span>
         </div>
         ${drops ? `<h3>Drop reasons</h3><div class="tags">${drops}</div>` : ""}
         ${l7 ? `<h3>Requests</h3><div class="l7list">${l7}</div>` : ""}
@@ -149,45 +155,12 @@ export class Panel {
     rows.sort((a, b) => b.rate - a.rate);
     return rows.map((r) => r.html).join("") || `<div class="empty">nothing in the window</div>`;
   }
-
-  private drawSparkline(series: number[]): void {
-    const c = this.spark;
-    if (!c) return;
-    const ctx = c.getContext("2d");
-    if (!ctx) return;
-    const w = c.width;
-    const h = c.height;
-    ctx.clearRect(0, 0, w, h);
-    const max = Math.max(1, ...series);
-    ctx.beginPath();
-    series.forEach((v, i) => {
-      const x = (i / Math.max(1, series.length - 1)) * w;
-      const y = h - (v / max) * (h - 4) - 2;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.strokeStyle = "#35d6ff";
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.lineTo(w, h);
-    ctx.lineTo(0, h);
-    ctx.closePath();
-    ctx.fillStyle = "rgba(53, 214, 255, 0.12)";
-    ctx.fill();
-  }
 }
 
 function rateRow(r: [number, number, number, number], windowSec: number): string {
   const cell = (v: number, i: number) =>
     `<div class="rate-cell" style="--c:${verdictCssColor(i)}"><b>${fmtRate(v)}</b><span>${["fwd", "drop", "audit", "err"][i]}</span></div>`;
   return `<div class="rates">${r.map(cell).join("")}</div><div class="sub">per second over ${windowSec}s</div>`;
-}
-
-function fmtRate(v: number): string {
-  if (v === 0) return "0";
-  if (v < 0.1) return v.toFixed(2);
-  if (v < 10) return v.toFixed(1);
-  return v.toFixed(0);
 }
 
 function short(n: NodeState | undefined, id: string): string {
@@ -199,13 +172,6 @@ function ago(ms: number): string {
   if (s < 60) return `${s.toFixed(0)}s ago`;
   if (s < 3600) return `${(s / 60).toFixed(0)}m ago`;
   return `${(s / 3600).toFixed(1)}h ago`;
-}
-
-function esc(s: string): string {
-  return s.replace(
-    /[&<>"']/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!,
-  );
 }
 
 export type { EdgeState };

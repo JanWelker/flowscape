@@ -59,7 +59,7 @@ export class Picking {
     const r = this.canvas.getBoundingClientRect();
     this.ndc.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
     this.ray.setFromCamera(this.ndc, this.camera);
-    const hits = this.ray.intersectObjects([this.nodes.mesh, this.nodes.reservedMesh], false);
+    const hits = this.ray.intersectObjects(this.nodes.pickable, false);
     for (const h of hits) {
       if (h.instanceId === undefined) continue;
       const id = this.nodes.idAt(h.instanceId);

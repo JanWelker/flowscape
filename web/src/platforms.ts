@@ -1,93 +1,57 @@
-import {
-  AdditiveBlending,
-  CylinderGeometry,
-  Group,
-  Mesh,
-  MeshBasicMaterial,
-  MeshPhysicalMaterial,
-  TorusGeometry,
-} from "three";
+import { Group, Mesh } from "three";
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
+import { Layers, Server } from "lucide";
+import { shell, shadowGeometry, shadowMaterial } from "./architecture";
 import type { Layout } from "./layout";
-import { machineColor, namespaceColor } from "./theme";
+import { icon } from "./ui";
 
-interface PlatformObjects {
-  group: Group;
-  disc: Mesh<CylinderGeometry, MeshPhysicalMaterial>;
-  rim: Mesh<TorusGeometry, MeshBasicMaterial>;
-  label: CSS2DObject;
-  dimmed: boolean;
-  kind: "namespace" | "machine";
-}
+const district = shell("district"),
+  deck = shell("deck");
 
-const discGeometry = new CylinderGeometry(1, 1, 0.08, 72, 1);
-const rimGeometry = new TorusGeometry(1, 0.03, 6, 128);
-
-/** One translucent disc and glowing rim per namespace. */
 export class Platforms {
   readonly group = new Group();
-  private readonly items = new Map<string, PlatformObjects>();
+  private readonly items = new Map<string, { mesh: Mesh; label: CSS2DObject }>();
 
   sync(layout: Layout): void {
-    for (const [key, item] of this.items) {
-      const p = layout.platforms.get(key);
-      if (!p || p.kind !== item.kind) {
-        this.group.remove(item.group);
-        item.label.element.remove();
-        this.items.delete(key);
-      }
-    }
+    this.group.clear();
+    this.items.clear();
     for (const p of layout.platforms.values()) {
-      let item = this.items.get(p.group);
-      if (!item) {
-        const color = p.kind === "machine" ? machineColor(p.group) : namespaceColor(p.group);
-        const disc = new Mesh(
-          discGeometry,
-          new MeshPhysicalMaterial({
-            color,
-            transparent: true,
-            opacity: 0.16,
-            roughness: 0.25,
-            metalness: 0.4,
-            depthWrite: false,
-          }),
-        );
-        const rim = new Mesh(
-          rimGeometry,
-          new MeshBasicMaterial({
-            color:
-              p.kind === "machine" ? machineColor(p.group) : namespaceColor(p.group, 0.9, 0.62),
-            transparent: true,
-            opacity: 0.9,
-            blending: AdditiveBlending,
-            depthWrite: false,
-          }),
-        );
-        rim.rotation.x = Math.PI / 2;
-        const el = document.createElement("div");
-        el.className = "ns-label" + (p.kind === "machine" ? " machine" : "");
-        el.textContent = p.group;
-        el.style.setProperty("--ns", `#${color.getHexString()}`);
-        const label = new CSS2DObject(el);
-        const group = new Group();
-        group.add(disc, rim, label);
-        item = { group, disc, rim, label, dimmed: false, kind: p.kind };
-        this.items.set(p.group, item);
-        this.group.add(group);
+      const stacked = layout.stacked;
+      const { geometry, material } = stacked ? deck : district;
+      const mesh = new Mesh(geometry, material);
+      const h = stacked ? 0.27 : 0.48;
+      mesh.position.copy(p.center);
+      mesh.position.y -= h / 2;
+      mesh.scale.set(p.width, h, p.depth);
+      if (!stacked) {
+        const shadow = new Mesh(shadowGeometry, shadowMaterial);
+        shadow.scale.set(1.65, 1, 1.65);
+        shadow.position.set(0.055, -0.6, 0.025);
+        mesh.add(shadow);
       }
-      item.group.position.set(p.center.x, 0, p.center.z);
-      item.disc.scale.set(p.radius, 1, p.radius);
-      item.rim.scale.set(p.radius, p.radius, 1);
-      item.label.position.set(0, 0.05, p.radius + 0.9);
+      const el = document.createElement("div");
+      el.className = "ns-label" + (stacked ? " machine" : "");
+      el.innerHTML = icon(stacked ? Server : Layers);
+      el.append(p.group);
+      const label = new CSS2DObject(el);
+      label.position.copy(p.center);
+      if (stacked) label.position.x -= p.width * 0.51;
+      else if (!layout.compact && p.center.x + p.center.z < -5) {
+        label.position.y += 4.5;
+      } else {
+        label.position.x += p.width * (layout.compact ? 0 : 0.42);
+        label.position.z += p.depth * 0.42;
+      }
+      this.group.add(mesh, label);
+      this.items.set(p.group, { mesh, label });
     }
   }
 
-  setDimmed(group: string, dimmed: boolean): void {
+  update(group: string, dimmed: boolean, active: boolean): void {
     const item = this.items.get(group);
-    if (!item || item.dimmed === dimmed) return;
-    item.dimmed = dimmed;
-    item.disc.material.opacity = dimmed ? 0.03 : 0.16;
-    item.rim.material.opacity = dimmed ? 0.15 : 0.9;
-    item.label.element.classList.toggle("dimmed", dimmed);
+    if (!item) return;
+    item.mesh.visible = !dimmed;
+    item.label.visible = !dimmed;
+    item.label.element.classList.toggle("active", active);
   }
 }

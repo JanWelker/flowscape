@@ -1,5 +1,4 @@
 import {
-  AdditiveBlending,
   Box3,
   Color,
   type InterleavedBuffer,
@@ -11,13 +10,12 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import type { EdgeState } from "./graph-state";
-import { Layout, type Vec3 } from "./layout";
 import type { Nodes } from "./nodes";
-import { verdictColor } from "./theme";
+import { theme, verdictColor } from "./theme";
 
-export const SEGMENTS = 14;
+export const SEGMENTS = 24;
 const CAPACITY = 2048; // per width batch
-const WIDTHS = [1.2, 2.6, 5];
+const WIDTHS = [1.1, 1.9, 3.2];
 
 interface Batch {
   geom: LineSegmentsGeometry;
@@ -35,26 +33,26 @@ export interface EdgeSlot {
   id: string;
   batch: number;
   index: number;
-  /** Global control-point slot for the particles. */
+  /** Global slot for the particles. */
   cp: number;
   same: boolean;
   color: Color;
   alpha: number;
   hidden: boolean;
   rate: number;
+  dashed: boolean;
 }
 
 const a = new Vector3();
 const b = new Vector3();
-const c: Vec3 = { x: 0, y: 0, z: 0 };
-const white = new Color(1, 1, 1);
+const tint = new Color();
+const mist = new Color("#e0e9f8");
 
 /** Arcs between nodes, batched into three fat-line meshes by width. */
 export class Edges {
   readonly batches: Batch[] = [];
   readonly slots = new Map<string, EdgeSlot>();
-  /** p0, c, p1 per global slot, read by the particle system. */
-  readonly controlPoints = new Float32Array(CAPACITY * WIDTHS.length * 9);
+  stacked = false;
   readonly cpValid = new Uint8Array(CAPACITY * WIDTHS.length);
   readonly bySlot: (EdgeSlot | undefined)[] = new Array(CAPACITY * WIDTHS.length);
   selected: string | null = null;
@@ -68,6 +66,7 @@ export class Edges {
       const geom = new LineSegmentsGeometry();
       geom.setPositions(pos);
       geom.setColors(col);
+      geom.instanceCount = 0;
       // Segments are rewritten in place; the bounds computed from zeros
       // would make every raycast miss.
       geom.boundingSphere = new Sphere(new Vector3(), 1e4);
@@ -76,13 +75,13 @@ export class Edges {
         linewidth: WIDTHS[w]!,
         vertexColors: true,
         transparent: true,
-        blending: AdditiveBlending,
         depthWrite: false,
         worldUnits: false,
-        fog: true,
+        opacity: 0.84,
         alphaToCoverage: true,
       });
       const mesh = new LineSegments2(geom, mat);
+      mesh.renderOrder = 2;
       mesh.frustumCulled = false;
       mesh.userData.batch = w;
       const free: number[] = [];
@@ -115,6 +114,7 @@ export class Edges {
     const index = bt.free.pop();
     if (index === undefined) return undefined;
     const cp = batch * CAPACITY + index;
+    bt.geom.instanceCount = Math.max(bt.geom.instanceCount, (index + 1) * SEGMENTS);
     const slot: EdgeSlot = {
       id,
       batch,
@@ -125,6 +125,7 @@ export class Edges {
       alpha: 1,
       hidden: false,
       rate: 0,
+      dashed: false,
     };
     this.slots.set(id, slot);
     this.bySlot[cp] = slot;
@@ -150,16 +151,21 @@ export class Edges {
 
   idAt(batch: number, segmentIndex: number): string | null {
     const index = Math.floor(segmentIndex / SEGMENTS);
-    return this.bySlot[batch * CAPACITY + index]?.id ?? null;
+    const slot = this.bySlot[batch * CAPACITY + index];
+    return slot && !slot.hidden ? slot.id : null;
   }
 
   /** Move an edge to the width batch its rate calls for. */
-  setRate(id: string, rate: number): void {
+  setRate(id: string, rate: number, dashed: boolean): void {
     const slot = this.slots.get(id);
     if (!slot) return;
     slot.rate = rate;
-    const want = rate < 1 ? 0 : rate < 20 ? 1 : 2;
-    if (want === slot.batch) return;
+    if (slot.dashed !== dashed) {
+      slot.dashed = dashed;
+      this.cpValid[slot.cp] = 0;
+    }
+    const want = dashed ? 1 : rate < 1 ? 0 : rate < 20 ? 1 : 2;
+    if (want === slot.batch || !this.batches[want]!.free.length) return;
     const same = slot.same;
     const color = slot.color.clone();
     this.slots.delete(id);
@@ -170,6 +176,7 @@ export class Edges {
       moved.alpha = slot.alpha;
       moved.hidden = slot.hidden;
       moved.rate = rate;
+      moved.dashed = dashed;
     }
   }
 
@@ -195,7 +202,10 @@ export class Edges {
     const slot = this.slots.get(id);
     if (slot && slot.hidden !== h) {
       slot.hidden = h;
-      this.batches[slot.batch]!.colDirty = true;
+      this.cpValid[slot.cp] = 0;
+      const bt = this.batches[slot.batch]!;
+      if (h) bt.pos.fill(0, slot.index * SEGMENTS * 6, (slot.index + 1) * SEGMENTS * 6);
+      bt.posDirty = bt.colDirty = true;
     }
   }
 
@@ -210,33 +220,40 @@ export class Edges {
       this.selected !== null || this.hovered !== null || this.emphasisedNode !== null;
     for (const slot of this.slots.values()) {
       const e = edges.get(slot.id);
-      if (!e) continue;
+      if (!e || slot.hidden) continue;
       const bt = this.batches[slot.batch]!;
       if (layoutMoving || !this.cpValid[slot.cp]) {
         if (!this.nodes.positionOf(e.src, a) || !this.nodes.positionOf(e.dst, b)) continue;
-        Layout.control(a, b, slot.same, c);
-        const o = slot.cp * 9;
-        this.controlPoints[o] = a.x;
-        this.controlPoints[o + 1] = a.y;
-        this.controlPoints[o + 2] = a.z;
-        this.controlPoints[o + 3] = c.x;
-        this.controlPoints[o + 4] = c.y;
-        this.controlPoints[o + 5] = c.z;
-        this.controlPoints[o + 6] = b.x;
-        this.controlPoints[o + 7] = b.y;
-        this.controlPoints[o + 8] = b.z;
+        const dist = Math.hypot(b.x - a.x, b.z - a.z);
+        const lift = this.stacked
+          ? slot.same
+            ? 0.6
+            : 0
+          : slot.same
+            ? 0.62 + dist * 0.09
+            : 1.25 + dist * 0.15;
         this.cpValid[slot.cp] = 1;
         const base = slot.index * SEGMENTS * 6;
-        for (let s = 0; s < SEGMENTS; s++) {
-          const t0 = s / SEGMENTS;
-          const t1 = (s + 1) / SEGMENTS;
+        // On decks, keep the central run vertical and bend at the ports.
+        for (let s = 0; s <= SEGMENTS; s++) {
+          const t = s / SEGMENTS;
+          const u = this.stacked && !slot.same ? 0.5 + 4 * (t - 0.5) ** 3 : t;
+          const v = this.stacked && !slot.same ? t * t * (3 - 2 * t) : t;
+          const x = a.x + (b.x - a.x) * u,
+            z = a.z + (b.z - a.z) * u;
+          const y = a.y + (b.y - a.y) * v + 4 * lift * t * (1 - t);
           const p = base + s * 6;
-          bt.pos[p] = bez(a.x, c.x, b.x, t0);
-          bt.pos[p + 1] = bez(a.y, c.y, b.y, t0);
-          bt.pos[p + 2] = bez(a.z, c.z, b.z, t0);
-          bt.pos[p + 3] = bez(a.x, c.x, b.x, t1);
-          bt.pos[p + 4] = bez(a.y, c.y, b.y, t1);
-          bt.pos[p + 5] = bez(a.z, c.z, b.z, t1);
+          if (s > 0) {
+            bt.pos[p - 3] = x;
+            bt.pos[p - 2] = y;
+            bt.pos[p - 1] = z;
+          }
+          if (s < SEGMENTS) {
+            bt.pos[p] = x;
+            bt.pos[p + 1] = y;
+            bt.pos[p + 2] = z;
+          }
+          if (slot.dashed && s % 2 === 0 && s > 0) bt.pos.copyWithin(p - 3, p - 6, p - 3);
         }
         bt.posDirty = true;
       }
@@ -246,23 +263,20 @@ export class Edges {
           slot.id === this.hovered ||
           (this.emphasisedNode !== null &&
             (e.src === this.emphasisedNode || e.dst === this.emphasisedNode));
-        let k = slot.hidden ? 0 : slot.alpha;
-        if (anyEmphasis) k *= emphasised ? 1.6 : 0.18;
-        const r = (emphasised ? white.r * 0.4 + slot.color.r * 0.6 : slot.color.r) * k;
-        const g = (emphasised ? white.g * 0.4 + slot.color.g * 0.6 : slot.color.g) * k;
-        const bl = (emphasised ? white.b * 0.4 + slot.color.b * 0.6 : slot.color.b) * k;
+        const normal = slot.color.equals(theme.forwarded);
+        const k = anyEmphasis
+          ? emphasised
+            ? 1
+            : 0.09
+          : normal
+            ? slot.alpha * (0.47 + 0.16 * slot.batch)
+            : 1;
+        tint.copy(mist).lerp(slot.color, k);
         const base = slot.index * SEGMENTS * 6;
         for (let s = 0; s < SEGMENTS; s++) {
-          // Brighter towards the destination so direction reads at a glance.
-          const f0 = 0.45 + 0.55 * (s / SEGMENTS);
-          const f1 = 0.45 + 0.55 * ((s + 1) / SEGMENTS);
           const p = base + s * 6;
-          bt.col[p] = r * f0;
-          bt.col[p + 1] = g * f0;
-          bt.col[p + 2] = bl * f0;
-          bt.col[p + 3] = r * f1;
-          bt.col[p + 4] = g * f1;
-          bt.col[p + 5] = bl * f1;
+          tint.toArray(bt.col, p);
+          tint.toArray(bt.col, p + 3);
         }
         bt.colDirty = true;
       }
@@ -273,9 +287,16 @@ export class Edges {
       bt.posDirty = bt.colDirty = false;
     }
   }
-}
 
-function bez(p0: number, p1: number, p2: number, t: number): number {
-  const u = 1 - t;
-  return u * u * p0 + 2 * u * t * p1 + t * t * p2;
+  /** Follow the exact rendered polyline in either projection. */
+  sample(cp: number, t: number, out: Float32Array, index: number): void {
+    const slot = this.bySlot[cp]!;
+    const data = this.batches[slot.batch]!.pos;
+    const s = t * SEGMENTS,
+      i = Math.floor(s);
+    const p = (slot.index * SEGMENTS + i) * 6;
+    const next = slot.dashed && i % 2 === 1 && i < SEGMENTS - 1 ? 6 : 3;
+    for (let j = 0; j < 3; j++)
+      out[index + j] = data[p + j]! + (s - i) * (data[p + j + next]! - data[p + j]!);
+  }
 }

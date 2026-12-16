@@ -1,147 +1,91 @@
 import {
-  AdditiveBlending,
   Color,
-  IcosahedronGeometry,
   InstancedMesh,
   Matrix4,
   MeshBasicMaterial,
-  MeshStandardMaterial,
-  OctahedronGeometry,
   Object3D,
   Sphere,
+  SphereGeometry,
   Vector3,
 } from "three";
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 import type { NodeState } from "./graph-state";
-import type { Vec3 } from "./layout";
-import { machineColor, namespaceColor, theme } from "./theme";
+import type { Target } from "./layout";
+import { shell, shadowGeometry, shadowMaterial } from "./architecture";
+import { theme } from "./theme";
 
 const CAPACITY = 2048;
-const LERP = 6;
+const white = new Color("#ffffff");
+const blue = new Color("#3263ff");
+const muted = new Color("#bdcde7");
+const hidden = new Matrix4().makeScale(0, 0, 0);
+const dummy = new Object3D();
+const tower = shell("tower"),
+  database = shell("database");
 
 interface Slot {
   index: number;
-  id: string;
-  ns: string;
-  reserved: boolean;
-  target: Vec3;
-  /** 0..1 activity for brightness and scale. */
-  activity: number;
+  target: Target;
+  position: Vector3;
+  node: NodeState;
+  mesh: InstancedMesh;
   hidden: boolean;
-  label: CSS2DObject | null;
-  labelText: string;
-  base: Color;
-  /** Cluster node the workload runs on; halo tint. */
-  machine: string;
-  /** Reserved machine anchor Relay cannot reach. */
-  unavailable: boolean;
+  label?: CSS2DObject;
 }
 
-const red = new Color("#ff3b5c");
-
-const dummy = new Object3D();
-const tmpColor = new Color();
-const hidden = new Matrix4().makeScale(0, 0, 0);
-
-/** Every workload as one instance of a glowing polyhedron, plus a halo. */
+/** A workload keeps the same pick id as it moves between districts and decks. */
 export class Nodes {
-  readonly mesh: InstancedMesh;
-  readonly halo: InstancedMesh;
-  readonly reservedMesh: InstancedMesh;
-  readonly positions = new Float32Array(CAPACITY * 3);
+  private readonly towers = new InstancedMesh(tower.geometry, tower.material, CAPACITY);
+  private readonly databases = new InstancedMesh(database.geometry, database.material, CAPACITY);
+  private readonly anchors = new InstancedMesh(
+    new SphereGeometry(0.39, 16, 12),
+    new MeshBasicMaterial(),
+    CAPACITY,
+  );
+  private readonly shadows = new InstancedMesh(shadowGeometry, shadowMaterial, CAPACITY);
+  readonly pickable = [this.towers, this.databases, this.anchors];
+  readonly meshes = [...this.pickable, this.shadows];
   private readonly slots = new Map<string, Slot>();
-  private readonly byIndex: (Slot | undefined)[] = new Array(CAPACITY);
-  private readonly free: number[] = [];
-  private labelBudget = 40;
+  private readonly byIndex: (Slot | undefined)[] = [];
+  private readonly free = Array.from({ length: CAPACITY }, (_, i) => CAPACITY - i - 1);
+  private unavailable = new Set<string>();
   selected: string | null = null;
+  destination: string | null = null;
   hovered: string | null = null;
-  /** Machine whose workloads are emphasised, null for none. */
   emphasisedMachine: string | null = null;
+  featured: string | null = null;
+  readonly drops = new Map<string, number>();
 
   constructor() {
-    for (let i = CAPACITY - 1; i >= 0; i--) this.free.push(i);
-    const geom = new IcosahedronGeometry(0.3, 2);
-    const mat = new MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0xffffff,
-      emissiveIntensity: 0.9,
-      roughness: 0.3,
-      metalness: 0.1,
-    });
-    this.mesh = new InstancedMesh(geom, mat, CAPACITY);
-    this.mesh.frustumCulled = false;
-    this.halo = new InstancedMesh(
-      new IcosahedronGeometry(0.3, 1),
-      new MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.22,
-        blending: AdditiveBlending,
-        depthWrite: false,
-      }),
-      CAPACITY,
-    );
-    this.halo.frustumCulled = false;
-    this.reservedMesh = new InstancedMesh(
-      new OctahedronGeometry(0.42, 0),
-      new MeshStandardMaterial({
-        color: 0xdde3ea,
-        emissive: 0xffffff,
-        emissiveIntensity: 0.55,
-        roughness: 0.2,
-        metalness: 0.6,
-        flatShading: true,
-      }),
-      CAPACITY,
-    );
-    this.reservedMesh.frustumCulled = false;
-    // Instances move every frame; a fixed generous sphere keeps raycasts valid.
-    const everything = new Sphere(new Vector3(), 1e4);
-    this.mesh.boundingSphere = everything;
-    this.halo.boundingSphere = everything;
-    this.reservedMesh.boundingSphere = everything;
-    for (let i = 0; i < CAPACITY; i++) {
-      this.mesh.setMatrixAt(i, hidden);
-      this.halo.setMatrixAt(i, hidden);
-      this.reservedMesh.setMatrixAt(i, hidden);
-      this.mesh.setColorAt(i, tmpColor.set(0));
-      this.halo.setColorAt(i, tmpColor.set(0));
-      this.reservedMesh.setColorAt(i, tmpColor.set(0));
+    for (const m of this.meshes) {
+      m.frustumCulled = false;
+      m.boundingSphere = new Sphere(new Vector3(), 1e4);
+      m.count = 0;
     }
   }
 
-  has(id: string): boolean {
-    return this.slots.has(id);
-  }
-
-  idAt(index: number): string | null {
-    return this.byIndex[index]?.id ?? null;
-  }
-
-  add(n: NodeState, target: Vec3): void {
-    if (this.slots.has(n.id)) return;
+  sync(node: NodeState, target: Target): void {
+    const slot = this.slots.get(node.id);
+    if (slot) {
+      slot.target = target;
+      slot.node = node;
+      return;
+    }
     const index = this.free.pop();
     if (index === undefined) return;
-    const reserved = n.ns === "reserved";
-    const slot: Slot = {
-      index,
-      id: n.id,
-      ns: n.ns,
-      reserved,
-      target,
-      activity: 0.4,
-      hidden: false,
-      label: null,
-      labelText: n.name,
-      base: reserved ? theme.reserved.clone() : namespaceColor(n.ns, 0.8, 0.62),
-      machine: n.machine ?? "",
-      unavailable: false,
-    };
-    this.positions[index * 3] = target.x;
-    this.positions[index * 3 + 1] = target.y + 6; // drop in from above
-    this.positions[index * 3 + 2] = target.z;
-    this.slots.set(n.id, slot);
-    this.byIndex[index] = slot;
+    const mesh =
+      node.ns === "reserved"
+        ? this.anchors
+        : node.kind === "Cluster"
+          ? this.databases
+          : this.towers;
+    const item = { node, target, mesh, index, position: new Vector3().copy(target), hidden: false };
+    this.slots.set(node.id, item);
+    this.byIndex[index] = item;
+    for (const m of this.meshes) {
+      m.count = Math.max(m.count, index + 1);
+      m.setMatrixAt(index, hidden);
+    }
   }
 
   remove(id: string): void {
@@ -150,149 +94,104 @@ export class Nodes {
     this.slots.delete(id);
     this.byIndex[slot.index] = undefined;
     this.free.push(slot.index);
-    this.mesh.setMatrixAt(slot.index, hidden);
-    this.halo.setMatrixAt(slot.index, hidden);
-    this.reservedMesh.setMatrixAt(slot.index, hidden);
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.halo.instanceMatrix.needsUpdate = true;
-    this.reservedMesh.instanceMatrix.needsUpdate = true;
-    if (slot.label) {
-      slot.label.element.remove();
-      slot.label.removeFromParent();
-    }
+    slot.label?.removeFromParent();
+    for (const m of this.meshes) m.setMatrixAt(slot.index, hidden);
   }
 
-  setTarget(id: string, target: Vec3): void {
-    const slot = this.slots.get(id);
-    if (slot) slot.target = target;
+  idAt(index: number): string | null {
+    const slot = this.byIndex[index];
+    return slot && !slot.hidden ? slot.node.id : null;
   }
 
-  setActivity(id: string, activity: number): void {
-    const slot = this.slots.get(id);
-    if (slot) slot.activity = activity;
-  }
-
-  setHidden(id: string, h: boolean): void {
-    const slot = this.slots.get(id);
-    if (slot) slot.hidden = h;
-  }
-
-  setMachine(id: string, machine: string): void {
-    const slot = this.slots.get(id);
-    if (slot) slot.machine = machine;
-  }
-
-  machineOf(id: string): string {
-    return this.slots.get(id)?.machine ?? "";
-  }
-
-  /** Mark the reserved anchors of machines Relay lost. */
-  setUnavailable(names: string[]): void {
-    const set = new Set(names);
-    for (const slot of this.slots.values()) {
-      if (slot.reserved) slot.unavailable = set.has(slot.labelText);
-    }
-  }
-
-  /** Current (lerped) position of a node. */
   positionOf(id: string, out: Vector3): boolean {
     const slot = this.slots.get(id);
     if (!slot) return false;
-    out.set(
-      this.positions[slot.index * 3]!,
-      this.positions[slot.index * 3 + 1]!,
-      this.positions[slot.index * 3 + 2]!,
-    );
+    out.copy(slot.position);
     return true;
   }
 
-  update(dt: number, cameraPos: Vector3, root: Object3D): void {
-    const k = Math.min(1, LERP * dt);
-    const labelDist2 = 18 * 18;
-    const near: { slot: Slot; d2: number }[] = [];
-    for (const slot of this.slots.values()) {
-      const i = slot.index * 3;
-      this.positions[i] = this.positions[i]! + (slot.target.x - this.positions[i]!) * k;
-      this.positions[i + 1] = this.positions[i + 1]! + (slot.target.y - this.positions[i + 1]!) * k;
-      this.positions[i + 2] = this.positions[i + 2]! + (slot.target.z - this.positions[i + 2]!) * k;
-      const x = this.positions[i]!;
-      const y = this.positions[i + 1]!;
-      const z = this.positions[i + 2]!;
-      const onMachine =
-        this.emphasisedMachine !== null &&
-        (slot.machine === this.emphasisedMachine ||
-          (slot.reserved && slot.labelText === this.emphasisedMachine));
-      const emphasised = slot.id === this.selected || slot.id === this.hovered || onMachine;
-      const dimmed = this.emphasisedMachine !== null && !onMachine;
-      const s = slot.hidden
-        ? 0
-        : (slot.reserved ? 1 : 0.75 + slot.activity * 0.9) *
-          (emphasised ? 1.35 : 1) *
-          (dimmed ? 0.7 : 1);
-      dummy.position.set(x, y, z);
-      dummy.scale.setScalar(s);
-      dummy.rotation.set(0, 0, 0);
-      dummy.updateMatrix();
-      const target = slot.reserved ? this.reservedMesh : this.mesh;
-      const other = slot.reserved ? this.mesh : this.reservedMesh;
-      target.setMatrixAt(slot.index, dummy.matrix);
-      other.setMatrixAt(slot.index, hidden);
-      dummy.scale.setScalar(s * (1.9 + slot.activity * 1.2));
-      dummy.updateMatrix();
-      this.halo.setMatrixAt(slot.index, slot.hidden || slot.reserved ? hidden : dummy.matrix);
-      tmpColor.copy(slot.unavailable ? red : slot.base);
-      if (emphasised) tmpColor.lerp(new Color(1, 1, 1), 0.7);
-      else tmpColor.multiplyScalar((0.55 + slot.activity * 0.9) * (dimmed ? 0.35 : 1));
-      target.setColorAt(slot.index, tmpColor);
-      // The halo carries the machine's tint, the core the namespace hue.
-      if (slot.machine && !emphasised) {
-        tmpColor
-          .copy(machineColor(slot.machine))
-          .multiplyScalar((0.5 + slot.activity * 0.8) * (dimmed ? 0.35 : 1));
-      }
-      this.halo.setColorAt(slot.index, tmpColor);
-      if (!slot.hidden) {
-        const d2 = (cameraPos.x - x) ** 2 + (cameraPos.y - y) ** 2 + (cameraPos.z - z) ** 2;
-        if (slot.reserved || emphasised || d2 < labelDist2)
-          near.push({ slot, d2: emphasised ? -1 : d2 });
-      }
-    }
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.halo.instanceMatrix.needsUpdate = true;
-    this.reservedMesh.instanceMatrix.needsUpdate = true;
-    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
-    if (this.halo.instanceColor) this.halo.instanceColor.needsUpdate = true;
-    if (this.reservedMesh.instanceColor) this.reservedMesh.instanceColor.needsUpdate = true;
-    this.updateLabels(near, root);
+  setHidden(id: string, value: boolean): void {
+    const slot = this.slots.get(id);
+    if (slot) slot.hidden = value;
   }
 
-  private labelTick = 0;
-  private updateLabels(near: { slot: Slot; d2: number }[], root: Object3D): void {
-    if (++this.labelTick % 12 !== 0) return;
-    near.sort((a, b) => a.d2 - b.d2);
-    const keep = new Set(near.slice(0, this.labelBudget).map((n) => n.slot));
+  setUnavailable(names: string[]): void {
+    this.unavailable = new Set(names);
+  }
+
+  update(dt: number, zoom: number, root: Object3D, compact: boolean, stacked: boolean): void {
+    const k = Math.min(1, dt * 8);
+    let budget = 36;
     for (const slot of this.slots.values()) {
-      const want = keep.has(slot);
-      if (want && !slot.label) {
-        const el = document.createElement("div");
-        el.className = "node-label" + (slot.reserved ? " reserved" : "");
-        el.textContent = slot.labelText;
-        slot.label = new CSS2DObject(el);
-        slot.label.center.set(0.5, 1.6);
-        root.add(slot.label);
-      } else if (!want && slot.label) {
-        slot.label.element.remove();
+      const { index, target, position, mesh, node } = slot;
+      position.lerp(target, k);
+      const anchor = mesh === this.anchors;
+      const focus =
+        node.id === this.hovered || node.id === this.selected || node.id === this.destination;
+      const onMachine =
+        this.emphasisedMachine !== null &&
+        (node.machine === this.emphasisedMachine ||
+          (anchor && node.name === this.emphasisedMachine));
+      const lit =
+        focus || onMachine || (!this.hovered && !this.selected && node.id === this.featured);
+      const size = target.size;
+      const h = target.height;
+      dummy.position.copy(position);
+      dummy.position.y -= h / 2;
+      dummy.scale.set(size, anchor ? size : h, size);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(index, slot.hidden ? hidden : dummy.matrix);
+      const unavailable = anchor && this.unavailable.has(node.name);
+      const drops = this.drops.get(node.id);
+      mesh.setColorAt(
+        index,
+        unavailable || drops
+          ? theme.dropped
+          : lit
+            ? blue
+            : anchor || this.emphasisedMachine
+              ? muted
+              : white,
+      );
+      if (!anchor) {
+        dummy.position.set(position.x + 0.1, position.y - h + 0.015, position.z + 0.13);
+        dummy.scale.set(size * 1.9, 1, size * 1.9);
+        dummy.updateMatrix();
+        this.shadows.setMatrixAt(index, slot.hidden ? hidden : dummy.matrix);
+      }
+      const landmark =
+        anchor &&
+        (!compact || zoom > 1.4) &&
+        (node.kind !== "world" || !!drops) &&
+        !(stacked && node.kind === "node");
+      const named = focus || unavailable || landmark || onMachine || zoom > (anchor ? 1.35 : 1.9);
+      if (!slot.hidden && named && (focus || budget-- > 0)) {
+        if (!slot.label) {
+          const el = document.createElement("div");
+          el.textContent = node.fqdn || node.name;
+          el.className = "node-label";
+          slot.label = new CSS2DObject(el);
+          slot.label.center.set(0.5, 1.45);
+          root.add(slot.label);
+        }
+        slot.label.position.copy(position);
+        const el = slot.label.element;
+        const name = node.fqdn || node.name;
+        const text = drops
+          ? `${name.length > 18 ? name.slice(0, 15) + "…" : name} · ${drops} dropped`
+          : name;
+        if (el.textContent !== text) el.textContent = text;
+        slot.label.center.set(drops ? 0.78 : 0.5, 1.45);
+        el.classList.toggle("down", unavailable || !!drops);
+        slot.label.element.classList.toggle("active", focus);
+      } else if (slot.label) {
         slot.label.removeFromParent();
-        slot.label = null;
+        slot.label = undefined;
       }
-      if (slot.label) {
-        const i = slot.index * 3;
-        slot.label.position.set(this.positions[i]!, this.positions[i + 1]!, this.positions[i + 2]!);
-        slot.label.element.classList.toggle(
-          "active",
-          slot.id === this.selected || slot.id === this.hovered,
-        );
-      }
+    }
+    for (const m of this.meshes) {
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }
   }
 }
