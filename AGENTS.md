@@ -79,7 +79,7 @@ changing the code.
   `make pages` builds the site into `web/dist-pages`.
 - **Local images use Apple's `container` CLI, never Docker.** GitHub
   Actions builds with Buildx for `linux/amd64,linux/arm64`.
-- **Commits and PRs:** no emojis, no Claude co-author or "Generated with"
+- **Commits and PRs:** no emojis, no AI co-author or "Generated with"
   lines, no session links. Subject `type(scope): what and why`.
 
 ## Commands
